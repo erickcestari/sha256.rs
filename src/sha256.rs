@@ -55,90 +55,121 @@ fn σ1(x: u32) -> u32 {
     rotr(x, 17) ^ rotr(x, 19) ^ (x >> 10)
 }
 
+#[inline]
+fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+    let mut w = [0u32; 64];
+    for (i, bytes) in block.chunks(4).take(16).enumerate() {
+        w[i] = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    }
+    for i in 16..64 {
+        let s0 = σ0(w[i - 15]);
+        let s1 = σ1(w[i - 2]);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
+    }
+
+    let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h) = (
+        state[0], state[1], state[2], state[3], state[4], state[5], state[6], state[7],
+    );
+
+    for i in 0..64 {
+        let t1 = h
+            .wrapping_add(Σ1(e))
+            .wrapping_add(ch(e, f, g))
+            .wrapping_add(K[i])
+            .wrapping_add(w[i]);
+        let t2 = Σ0(a).wrapping_add(maj(a, b, c));
+
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(t1);
+        d = c;
+        c = b;
+        b = a;
+        a = t1.wrapping_add(t2);
+    }
+
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+    state[5] = state[5].wrapping_add(f);
+    state[6] = state[6].wrapping_add(g);
+    state[7] = state[7].wrapping_add(h);
+}
+
+fn state_to_bytes(state: &[u32; 8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (i, v) in state.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&v.to_be_bytes());
+    }
+    out
+}
+
+fn bytes_to_state(digest: [u8; 32]) -> [u32; 8] {
+    let mut s = [0u32; 8];
+    for i in 0..8 {
+        s[i] = u32::from_be_bytes([
+            digest[i * 4],
+            digest[i * 4 + 1],
+            digest[i * 4 + 2],
+            digest[i * 4 + 3],
+        ]);
+    }
+    s
+}
+
+fn glue_padding(msg_len_bytes: usize) -> Vec<u8> {
+    let bit_len = (msg_len_bytes as u64) * 8;
+    let mut pad = Vec::with_capacity(1 + 64);
+    pad.push(0x80);
+    let rem = (msg_len_bytes + 1) % 64;
+    let zero_len = if rem <= 56 { 56 - rem } else { 64 + 56 - rem };
+    pad.extend(std::iter::repeat(0u8).take(zero_len));
+    pad.extend_from_slice(&bit_len.to_be_bytes());
+    pad
+}
+
+/// Standard SHA-256.
 pub fn sha256(input: &[u8]) -> [u8; 32] {
-    let mut h0 = H0;
-    let mut h1 = H1;
-    let mut h2 = H2;
-    let mut h3 = H3;
-    let mut h4 = H4;
-    let mut h5 = H5;
-    let mut h6 = H6;
-    let mut h7 = H7;
+    let mut state = [H0, H1, H2, H3, H4, H5, H6, H7];
 
     // padding
-    let bit_len = (input.len() as u64) * 8;
     let mut data = input.to_vec();
-    data.push(0x80);
-    while (data.len() + 8) % 64 != 0 {
-        data.push(0x00);
-    }
-    data.extend_from_slice(&bit_len.to_be_bytes());
+    let pad = &glue_padding(data.len());
+    data.extend_from_slice(pad);
 
-    // process chunks of 512 bits
     for chunk in data.chunks(64) {
-        let mut w = [0u32; 64];
-
-        // Expand
-        for (i, bytes) in chunk.chunks(4).take(16).enumerate() {
-            w[i] = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        }
-        for i in 16..64 {
-            let s0 = σ0(w[i - 15]);
-            let s1 = σ1(w[i - 2]);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let mut a = h0;
-        let mut b = h1;
-        let mut c = h2;
-        let mut d = h3;
-        let mut e = h4;
-        let mut f = h5;
-        let mut g = h6;
-        let mut h = h7;
-
-        // Compression
-        for i in 0..64 {
-            let t1 = h
-                .wrapping_add(Σ1(e))
-                .wrapping_add(ch(e, f, g))
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let t2 = Σ0(a).wrapping_add(maj(a, b, c));
-
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-
-        h0 = h0.wrapping_add(a);
-        h1 = h1.wrapping_add(b);
-        h2 = h2.wrapping_add(c);
-        h3 = h3.wrapping_add(d);
-        h4 = h4.wrapping_add(e);
-        h5 = h5.wrapping_add(f);
-        h6 = h6.wrapping_add(g);
-        h7 = h7.wrapping_add(h);
+        let mut block = [0u8; 64];
+        block.copy_from_slice(chunk);
+        compress(&mut state, &block);
     }
+    state_to_bytes(&state)
+}
 
-    let mut out = [0u8; 32];
-    out[0..4].copy_from_slice(&h0.to_be_bytes());
-    out[4..8].copy_from_slice(&h1.to_be_bytes());
-    out[8..12].copy_from_slice(&h2.to_be_bytes());
-    out[12..16].copy_from_slice(&h3.to_be_bytes());
-    out[16..20].copy_from_slice(&h4.to_be_bytes());
-    out[20..24].copy_from_slice(&h5.to_be_bytes());
-    out[24..28].copy_from_slice(&h6.to_be_bytes());
-    out[28..32].copy_from_slice(&h7.to_be_bytes());
-    out
+/// Continue SHA-256 from an existing internal state, given the total bytes already hashed.
+/// `len_so_far_bytes` must include any prior message and its padding already fed to reach `state`.
+pub fn sha256_continue(
+    mut state: [u32; 8],
+    len_so_far_bytes: usize,
+    additional: &[u8],
+) -> [u8; 32] {
+    let mut buf = additional.to_vec();
+
+    let total_len = len_so_far_bytes + buf.len();
+    let pad = &glue_padding(total_len);
+    buf.extend_from_slice(pad);
+
+    for chunk in buf.chunks(64) {
+        let mut block = [0u8; 64];
+        block.copy_from_slice(chunk);
+        compress(&mut state, &block);
+    }
+    state_to_bytes(&state)
 }
 
 #[cfg(test)]
@@ -176,5 +207,34 @@ mod tests {
                 .try_into()
                 .unwrap();
         assert_eq!(sha256(&sha256(&input)), expected);
+    }
+
+    #[test]
+    fn length_extension_attack_demo() {
+        // Server-secret prefix MAC: mac = SHA256(secret || msg)
+        let secret_len = 16; // unknown to attacker, but attacker guesses correctly here
+        let secret = vec![0x42u8; secret_len];
+        let msg = b"comment=10&uid=23";
+        let mac = sha256(&[secret.as_slice(), msg].concat());
+
+        // Attacker wants to append:
+        let suffix = b"&role=admin";
+
+        // Attacker builds the glue padding the server would have added after (secret || msg)
+        let gl = glue_padding(secret_len + msg.len());
+
+        // Forge the extended message that the server will see:
+        let forged_visible = [msg.as_ref(), gl.as_slice(), suffix.as_ref()].concat();
+
+        // Convert observed mac into internal state, then continue hashing from that state.
+        let iv_from_mac = bytes_to_state(mac);
+        let new_len_so_far = secret_len + msg.len() + gl.len();
+        let forged_mac = sha256_continue(iv_from_mac, new_len_so_far, suffix);
+
+        // Server check (ground truth): SHA256(secret || forged_visible) must equal forged_mac
+        let server_mac = sha256(&[secret.as_slice(), forged_visible.as_slice()].concat());
+
+        assert_eq!(forged_mac, server_mac);
+        assert_ne!(mac, forged_mac);
     }
 }
